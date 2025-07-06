@@ -1,0 +1,21 @@
+# Build directories
+build/
+Debug/
+Release/
+
+# Visual Studio files
+*.vcxproj.user
+*.vcxproj.filters
+*.sln.docstates
+.vs/
+
+# Dependencies
+vcpkg_installed/
+
+# Logs
+*.log
+arbitrage.log
+
+# Temporary files
+*.tmp
+*.temp
