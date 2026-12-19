@@ -1,89 +1,151 @@
-#include "arbitrage/http/HttpServer.hpp"
-#include "arbitrage/utils/LockFreeQueue.hpp"
-#include "arbitrage/utils/ThreadPool.hpp"
-#include "arbitrage/websocket/WebSocketFactory.hpp"
-#include "arbitrage/ws/SignalServer.hpp"
-#include "arbitrage/config/ConfigLoader.hpp"
 #include "arbitrage/arbitrage/ArbitrageDetector.hpp"
+#include "arbitrage/orderbook/MarketUpdate.hpp"
 #include "arbitrage/orderbook/OrderBook.hpp"
-#include "arbitrage/orderbook/JsonParser.hpp"
-#include "arbitrage/orderbook/OrderBookUpdate.hpp"
 
-#include <boost/asio.hpp>
-#include <spdlog/sinks/basic_file_sink.h>
-#include <spdlog/spdlog.h>
-#include <memory>
-#include <thread>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <nlohmann/json.hpp>
 
-int main() {
-    auto logger = spdlog::basic_logger_mt("arb_log", "arbitrage.log");
-    spdlog::set_default_logger(logger);
-    spdlog::set_level(spdlog::level::info);
+namespace {
 
-    auto cfg = arbitrage::config::ConfigLoader::load("config/fees_and_sizes.json");
-    spdlog::info("Loaded config: {} fees, volatility {}%", 
-                 cfg.fees.size(), cfg.volatilityRate * 100);
+struct RunConfig {
+    arbitrage::arbitrage::DetectorConfig detector;
+};
 
-    boost::asio::io_context ioc{1};
-
-    auto httpL = std::shared_ptr<arbitrage::http::HttpListener>(
-        new arbitrage::http::HttpListener(ioc, {boost::asio::ip::make_address("0.0.0.0"),8080})
-    );
-    httpL->run(); spdlog::info("HTTP on 8080");
-
-    auto sigS = std::shared_ptr<arbitrage::ws::SignalServer>(
-        new arbitrage::ws::SignalServer(ioc, {boost::asio::ip::make_address("0.0.0.0"),8090})
-    );
-    sigS->run(); spdlog::info("WebSocket on 8090");
-
-    arbitrage::orderbook::OrderBook okxBook, bybitBook, derBook;
-    arbitrage::arbitrage::ArbitrageDetector det(0.1);
-    det.setRiskParams(cfg.fees, cfg.orderSize, cfg.volatilityRate);
-    det.registerOrderBook("OKX", &okxBook);
-    det.registerOrderBook("BYBIT", &bybitBook);
-    det.registerOrderBook("DERIBIT", &derBook);
-    arbitrage::arbitrage::ArbitrageDetector::setCallback(
-        [sigS](auto const& opp){ sigS->broadcast(opp); }
-    );
-
-    arbitrage::utils::LockFreeQueue queue{1024};
-    arbitrage::utils::ThreadPool pool{3, queue};
-    pool.start();
-
-    auto okx   = arbitrage::websocket::makeOKXClient(&queue);
-    auto bybit = arbitrage::websocket::makeBybitClient(&queue);
-    auto der   = arbitrage::websocket::makeDeribitClient(&queue);
-    okx->connect(); okx->subscribe("BTC-USDT");
-    bybit->connect(); bybit->subscribe("BTCUSDT");
-    der->connect(); der->subscribe("BTC_USDT");
-
-    std::thread([&](){
-    while (true) {
-        std::string* raw = nullptr;
-        if (!queue.pop(raw)) continue;
-
-        // 1) Parse into update struct
-        arbitrage::orderbook::OrderBookUpdate upd;
-        if (arbitrage::orderbook::parseRawMessage(*raw, upd)) {
-            // 2) Apply to the right OrderBook
-            auto& book = (upd.exchange=="OKX"   ? okxBook
-                         : upd.exchange=="BYBIT" ? bybitBook
-                                                 : derBook);
-            book.applyUpdate(upd);
-
-            // 3) Update detector with new best prices
-            auto [bid, ask] = book.getBestBidAsk();
-            det.updateBook(upd.exchange, bid, ask);
-
-            // 4) Run detection
-            det.detect();
-        }
-        delete raw;
+RunConfig load_config(const std::string& path) {
+    std::ifstream input(path);
+    if (!input) {
+        throw std::runtime_error("Cannot open config file: " + path);
     }
-    }).detach();
 
-    spdlog::info("Engine running; Ctrl+C to exit");
-    ioc.run();
-    pool.stop();
-    return 0;
+    nlohmann::json document;
+    input >> document;
+    if (!document.is_object() || !document.contains("fees") ||
+        !document.contains("orderSize")) {
+        throw std::runtime_error("Config requires 'fees' and 'orderSize' objects");
+    }
+
+    RunConfig config;
+    for (auto it = document.at("fees").begin(); it != document.at("fees").end(); ++it) {
+        config.detector.taker_fees[it.key()] = it.value().get<double>();
+    }
+    for (auto it = document.at("orderSize").begin(); it != document.at("orderSize").end(); ++it) {
+        config.detector.order_sizes[it.key()] = it.value().get<double>();
+    }
+    config.detector.min_profit_pct = document.value("minProfitPct", 0.1);
+
+    if (config.detector.taker_fees.empty() || config.detector.order_sizes.empty()) {
+        throw std::runtime_error("Config fee and order-size maps cannot be empty");
+    }
+    return config;
+}
+
+void print_help(const char* executable) {
+    std::cout
+        << "Cross-Venue Arbitrage Feed\n\n"
+        << "Usage: " << executable << " [--replay PATH] [--config PATH]\n\n"
+        << "Defaults: --replay data/sample_l2.jsonl "
+        << "--config config/fees_and_sizes.json\n";
+}
+
+nlohmann::json to_json(const arbitrage::arbitrage::ArbitrageOpportunity& opportunity) {
+    return {
+        {"type", "arbitrage_opportunity"},
+        {"symbol", opportunity.symbol},
+        {"buy_exchange", opportunity.buy_exchange},
+        {"sell_exchange", opportunity.sell_exchange},
+        {"quantity", opportunity.quantity},
+        {"buy_vwap", opportunity.buy_vwap},
+        {"sell_vwap", opportunity.sell_vwap},
+        {"buy_fee", opportunity.buy_fee},
+        {"sell_fee", opportunity.sell_fee},
+        {"estimated_net_profit", opportunity.estimated_net_profit},
+        {"net_profit_pct", opportunity.net_profit_pct}
+    };
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        std::string replay_path = "data/sample_l2.jsonl";
+        std::string config_path = "config/fees_and_sizes.json";
+
+        for (int index = 1; index < argc; ++index) {
+            const std::string argument = argv[index];
+            if (argument == "--help" || argument == "-h") {
+                print_help(argv[0]);
+                return 0;
+            }
+            if (argument == "--replay" || argument == "--config") {
+                if (index + 1 >= argc) {
+                    throw std::runtime_error("Missing value after " + argument);
+                }
+                const std::string value = argv[++index];
+                if (argument == "--replay") {
+                    replay_path = value;
+                } else {
+                    config_path = value;
+                }
+            } else {
+                throw std::runtime_error("Unknown argument: " + argument);
+            }
+        }
+
+        const auto config = load_config(config_path);
+        const arbitrage::arbitrage::ArbitrageDetector detector(config.detector);
+
+        std::ifstream replay(replay_path);
+        if (!replay) {
+            throw std::runtime_error("Cannot open replay file: " + replay_path);
+        }
+
+        std::map<std::string, arbitrage::orderbook::OrderBook> books;
+        std::string line;
+        std::size_t line_number = 0;
+        std::size_t update_count = 0;
+        std::size_t opportunity_count = 0;
+
+        while (std::getline(replay, line)) {
+            ++line_number;
+            if (line.empty() || line[0] == '#') {
+                continue;
+            }
+
+            try {
+                const auto update = arbitrage::orderbook::parse_market_update(line);
+                if (config.detector.order_sizes.find(update.symbol) ==
+                    config.detector.order_sizes.end()) {
+                    throw std::runtime_error("No configured order size for symbol: " + update.symbol);
+                }
+
+                auto& book = books[update.exchange];
+                book.apply(update);
+                ++update_count;
+
+                const auto opportunities = detector.detect(books, update.symbol);
+                for (const auto& opportunity : opportunities) {
+                    std::cout << to_json(opportunity).dump() << '\n';
+                    ++opportunity_count;
+                }
+            } catch (const std::exception& error) {
+                throw std::runtime_error(
+                    replay_path + ":" + std::to_string(line_number) + ": " + error.what());
+            }
+        }
+
+        if (update_count == 0) {
+            throw std::runtime_error("Replay contained no market updates");
+        }
+
+        std::cerr << "Replay complete: " << update_count << " updates, "
+                  << opportunity_count << " opportunities\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Error: " << error.what() << '\n';
+        return 1;
+    }
 }

@@ -1,28 +1,33 @@
 #pragma once
 
-#include "OrderBookUpdate.hpp"
+#include "arbitrage/orderbook/MarketUpdate.hpp"
+
+#include <cstddef>
 #include <map>
-#include <string>
-#include <shared_mutex>
-#include <utility>
+#include <optional>
 
 namespace arbitrage::orderbook {
 
+enum class BookSide {
+    bids,
+    asks
+};
+
 class OrderBook {
 public:
-    // Apply an L2 snapshot/update
-    void applyUpdate(const OrderBookUpdate& upd);
+    // A delta cannot be applied until a snapshot has initialized the book.
+    void apply(const MarketUpdate& update);
 
-    // Get best bid and ask {bid, ask}
-    std::pair<double,double> getBestBidAsk() const;
+    // Returns executable average price for quantity, or nullopt if depth is insufficient.
+    std::optional<double> vwap(BookSide side, double quantity) const;
 
-    // Returns cumulative volume on the given side ("bids" or "asks") up to priceLimit
-    double getCumulativeVolume(const std::string& side, double priceLimit) const;
+    bool initialized() const noexcept { return initialized_; }
+    std::size_t level_count(BookSide side) const noexcept;
 
 private:
-    mutable std::shared_mutex mtx_;
-    std::map<double,double, std::greater<>> bids_; // descending
-    std::map<double,double, std::less<>>    asks_; // ascending
+    std::map<double, double, std::greater<double>> bids_;
+    std::map<double, double, std::less<double>> asks_;
+    bool initialized_{false};
 };
 
 } // namespace arbitrage::orderbook

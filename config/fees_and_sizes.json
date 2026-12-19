@@ -1,12 +1,11 @@
 {
   "fees": {
-    "OKX": 0.002,
-    "BYBIT": 0.0015,
+    "OKX": 0.001,
+    "BYBIT": 0.001,
     "DERIBIT": 0.0008
   },
   "orderSize": {
-    "BTC-USDT": 0.1,
-    "ETH-USDT": 1.0
+    "BTC-USDT": 0.5
   },
-  "volatilityRate": 0.05
+  "minProfitPct": 0.1
 }

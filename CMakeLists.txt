@@ -1,50 +1,46 @@
 cmake_minimum_required(VERSION 3.16)
-project(ArbitrageEngine VERSION 1.0.0 LANGUAGES CXX)
+project(CrossVenueArbitrageFeed VERSION 1.1.0 LANGUAGES CXX)
 
-# Target Windows API and C++ standard
-add_compile_definitions(_WIN32_WINNT=0x0601)
-cmake_policy(SET CMP0167 NEW)
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+find_package(nlohmann_json 3.2.0 REQUIRED)
 
-# Default build type
-if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Release)
-endif()
+add_library(arbitrage_core
+    src/orderbook/MarketUpdate.cpp
+    src/orderbook/OrderBook.cpp
+    src/arbitrage/ArbitrageDetector.cpp
+)
+target_include_directories(arbitrage_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(arbitrage_core PUBLIC nlohmann_json::nlohmann_json)
 
-# Compiler warnings & optimizations
+add_executable(arbitrage_engine src/main.cpp)
+target_link_libraries(arbitrage_engine PRIVATE arbitrage_core)
+
 if(MSVC)
-  add_compile_options(/W4 /utf-8 /bigobj "$<$<NOT:$<CONFIG:Debug>>:/O2>")
+    target_compile_options(arbitrage_core PRIVATE /W4)
+    target_compile_options(arbitrage_engine PRIVATE /W4)
 else()
-  add_compile_options(-Wall -Wextra -O3 -march=native)
-  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    add_compile_options(-g -O0)
-  endif()
+    target_compile_options(arbitrage_core PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(arbitrage_engine PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# vcpkg toolchain integration
-if(DEFINED ENV{VCPKG_ROOT})
-  set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE STRING "")
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(engine_tests tests/test_engine.cpp)
+    target_link_libraries(engine_tests PRIVATE arbitrage_core)
+    if(MSVC)
+        target_compile_options(engine_tests PRIVATE /W4)
+    else()
+        target_compile_options(engine_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    add_test(NAME engine_unit_tests COMMAND engine_tests)
+    add_test(
+        NAME sample_replay
+        COMMAND arbitrage_engine
+            --replay ${CMAKE_CURRENT_SOURCE_DIR}/data/sample_l2.jsonl
+            --config ${CMAKE_CURRENT_SOURCE_DIR}/config/fees_and_sizes.json
+    )
 endif()
-
-# Find dependencies
-find_package(Boost REQUIRED COMPONENTS system thread lockfree)
-find_package(OpenSSL REQUIRED)
-find_package(nlohmann_json CONFIG REQUIRED)
-set(SPDLOG_FMT_EXTERNAL ON CACHE BOOL "Use external fmt library" FORCE)
-find_package(spdlog CONFIG REQUIRED)
-find_package(fmt REQUIRED)
-find_package(GTest CONFIG REQUIRED)
-find_package(benchmark REQUIRED)
-
-
-# Include project headers
-include_directories(${CMAKE_SOURCE_DIR}/include)
-
-# Subdirectories
-add_subdirectory(src)
-enable_testing()
-add_subdirectory(tests)
