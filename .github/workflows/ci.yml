@@ -30,5 +30,9 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
 
-      - name: Run sample replay
-        run: ./build/arbitrage_engine --replay data/sample_l2.jsonl --config config/fees_and_sizes.json
+      - name: Run sample replay and require a signal
+        shell: bash
+        run: |
+          output="$(./build/arbitrage_engine --replay data/sample_l2.jsonl --config config/fees_and_sizes.json)"
+          echo "$output"
+          grep -q '"type":"arbitrage_opportunity"' <<< "$output"

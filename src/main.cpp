@@ -103,7 +103,8 @@ int main(int argc, char** argv) {
             throw std::runtime_error("Cannot open replay file: " + replay_path);
         }
 
-        std::map<std::string, arbitrage::orderbook::OrderBook> books;
+        // Keep separate books per symbol, then per exchange.
+        std::map<std::string, std::map<std::string, arbitrage::orderbook::OrderBook>> books_by_symbol;
         std::string line;
         std::size_t line_number = 0;
         std::size_t update_count = 0;
@@ -122,6 +123,7 @@ int main(int argc, char** argv) {
                     throw std::runtime_error("No configured order size for symbol: " + update.symbol);
                 }
 
+                auto& books = books_by_symbol[update.symbol];
                 auto& book = books[update.exchange];
                 book.apply(update);
                 ++update_count;

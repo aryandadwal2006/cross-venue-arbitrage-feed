@@ -3,6 +3,7 @@
 #include "arbitrage/orderbook/MarketUpdate.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <optional>
 

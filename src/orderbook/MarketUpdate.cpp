@@ -46,6 +46,9 @@ std::uint64_t read_timestamp(const nlohmann::json& value) {
     }
     if (value.is_string()) {
         const std::string text = value.get<std::string>();
+        if (text.empty() || text.front() == '-') {
+            throw std::runtime_error("timestamp_ms cannot be negative or empty");
+        }
         std::size_t consumed = 0;
         try {
             const auto timestamp = std::stoull(text, &consumed);
